@@ -4876,7 +4876,7 @@ function openModalNuevoDispositivo(pacienteId, onSaved) {
       <div class="field"><label>Modelo</label><input type="text" id="nd-modelo"></div>
     </div>
     <div class="field"><label>Fecha de implante</label><input type="date" id="nd-fechaimplante"></div>
-    <div class="field"><label>Motivo del implante</label><input type="text" id="nd-motivoimplante"></div>
+    <div class="field"><label>Motivo del implante</label><div id="nd-motivo-implante-wrap">${motivoSelectorHTML('nd-motivoimplante')}</div></div>
     <div id="nd-msg" class="msg err" style="display:none;"></div>
     <div style="display:flex; gap:8px;">
       <button id="nd-guardar" class="btn-primary">Guardar dispositivo</button>
@@ -4885,6 +4885,7 @@ function openModalNuevoDispositivo(pacienteId, onSaved) {
   `;
   document.getElementById('nd-cancelar').addEventListener('click', closeModal);
   bindSubtipoDisp('nd-tipo', 'nd-subtipo-field', 'nd-subtipo');
+  bindMotivoSelector('nd-motivoimplante');
   document.getElementById('nd-guardar').addEventListener('click', async () => {
     const tipo=document.getElementById('nd-tipo').value;
     const marca=document.getElementById('nd-marca').value;
@@ -4892,7 +4893,7 @@ function openModalNuevoDispositivo(pacienteId, onSaved) {
     const subtipo=document.getElementById('nd-subtipo')?.value||'';
     const _rND = await guardarNuevoDispositivo_(pacienteId, {tipo, marca, modelo, subtipo,
       fechaImplante: document.getElementById('nd-fechaimplante')?.value||'',
-      motivoImplante: document.getElementById('nd-motivoimplante')?.value||''}, false);
+      motivoImplante: getMotivoValue('nd-motivoimplante')}, false);
     dispositivos.push({id:_rND.id, pacienteId, tipo, marca, modelo, subtipo, activo:true});
     closeModal();
     if (onSaved) onSaved();
