@@ -369,27 +369,72 @@ async function sbGet(tabla, qs = '') {
   if (!r.ok) { console.error('sbGet', tabla, r.status, await r.text()); return []; }
   return r.json();
 }
-async function sbInsert(tabla, datos) {
-  const h = { ..._hj(), 'Prefer': 'return=representation,resolution=merge-duplicates' };
-  const r = await fetch(`${SUPABASE_URL}/rest/v1/${tabla}`, { method: 'POST', headers: h, body: JSON.stringify(datos) });
-  if (!r.ok) { console.error('sbInsert', tabla, r.status, await r.text()); return null; }
+// ---- Errores de guardado: nunca silenciosos ----
+let _avisoGuardadoTimer = null;
+function avisarErrorGuardado(msg) {
+  try {
+    let b = document.getElementById('aviso-error-guardado');
+    if (!b) {
+      b = document.createElement('div');
+      b.id = 'aviso-error-guardado';
+      b.setAttribute('role', 'alert');
+      b.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#B71C1C;color:#fff;padding:12px 44px 12px 16px;font-size:13px;line-height:1.4;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:pointer;';
+      b.addEventListener('click', () => b.remove());
+      document.body.appendChild(b);
+    }
+    b.textContent = msg + ' (tocá para cerrar)';
+    clearTimeout(_avisoGuardadoTimer);
+    _avisoGuardadoTimer = setTimeout(() => b.remove(), 20000);
+  } catch (e) { console.error('avisarErrorGuardado', e); }
+}
+async function _sbFetch(op, tabla, url, opts) {
+  let r;
+  try { r = await fetch(url, opts); }
+  catch (e) {
+    console.error(op, tabla, 'sin conexión', e);
+    return _sbFalla(op, tabla, 0, 'No hay conexión con el servidor. Los cambios NO se guardaron. Revisá internet e intentá de nuevo.');
+  }
+  if (!r.ok) {
+    const txt = await r.text();
+    console.error(op, tabla, r.status, txt);
+    let msg;
+    if (r.status === 409) msg = 'El registro no se guardó porque ya existe otro con el mismo ID (probablemente cargado desde otra sesión). Recargá la página e intentá de nuevo.';
+    else if (r.status === 401 || r.status === 403) msg = 'La base de datos rechazó el cambio por permisos o sesión vencida. Recargá la página e intentá de nuevo.';
+    else msg = 'La base de datos rechazó el cambio (error ' + r.status + '). Los cambios NO se guardaron.';
+    return _sbFalla(op, tabla, r.status, msg);
+  }
+  return r;
+}
+function _sbFalla(op, tabla, status, msg) {
+  const err = new Error('[' + tabla + '] ' + msg);
+  err.esErrorSb = true; err.status = status;
+  avisarErrorGuardado('⚠ No se pudo guardar (' + tabla + '). ' + msg);
+  throw err;
+}
+// Si un guardado falla, se libera el botón de envío para poder reintentar
+window.addEventListener('unhandledrejection', ev => {
+  if (ev.reason && ev.reason.esErrorSb) { ev.preventDefault(); _submitRunning = false; }
+});
+
+// upsert=false (por defecto): un ID repetido da error en vez de pisar el registro existente
+async function sbInsert(tabla, datos, upsert = false) {
+  const h = { ..._hj(), 'Prefer': upsert ? 'return=representation,resolution=merge-duplicates' : 'return=representation' };
+  const r = await _sbFetch('sbInsert', tabla, `${SUPABASE_URL}/rest/v1/${tabla}`, { method: 'POST', headers: h, body: JSON.stringify(datos) });
   const res = await r.json(); return Array.isArray(res) ? res[0] : res;
 }
 async function sbUpdate(tabla, filtro, datos) {
-  const r = await fetch(`${SUPABASE_URL}/rest/v1/${tabla}?${filtro}`, { method: 'PATCH', headers: _hj(), body: JSON.stringify(datos) });
-  if (!r.ok) console.error('sbUpdate', tabla, r.status, await r.text());
-  return r.ok;
+  await _sbFetch('sbUpdate', tabla, `${SUPABASE_URL}/rest/v1/${tabla}?${filtro}`, { method: 'PATCH', headers: _hj(), body: JSON.stringify(datos) });
+  return true;
 }
 async function sbUpsert(tabla, datos, onConflict) {
   const h = { ..._hj(), 'Prefer': 'return=minimal,resolution=merge-duplicates' };
   const url = `${SUPABASE_URL}/rest/v1/${tabla}${onConflict ? '?on_conflict='+onConflict : ''}`;
-  const r = await fetch(url, { method: 'POST', headers: h, body: JSON.stringify(datos) });
-  if (!r.ok) console.error('sbUpsert', tabla, r.status, await r.text());
-  return r.ok;
+  await _sbFetch('sbUpsert', tabla, url, { method: 'POST', headers: h, body: JSON.stringify(datos) });
+  return true;
 }
 async function sbDelete(tabla, filtro) {
-  const r = await fetch(`${SUPABASE_URL}/rest/v1/${tabla}?${filtro}`, { method: 'DELETE', headers: _h() });
-  return r.ok;
+  await _sbFetch('sbDelete', tabla, `${SUPABASE_URL}/rest/v1/${tabla}?${filtro}`, { method: 'DELETE', headers: _h() });
+  return true;
 }
 async function sbInsertDebug(tabla, datos) {
   const h = { ..._hj(), 'Prefer': 'return=representation,resolution=merge-duplicates' };
@@ -5163,7 +5208,7 @@ function toggleProfSection(hospId) {
 async function toggleProfHospital(profId, hospId, agregar) {
   try {
     if (agregar) {
-      await sbInsert('profesional_hospital', { profesional_id: profId, hospital_id: hospId });
+      await sbInsert('profesional_hospital', { profesional_id: profId, hospital_id: hospId }, true);
     } else {
       await sbDelete('profesional_hospital', 'profesional_id=eq.'+profId+'&hospital_id=eq.'+hospId);
     }
@@ -5627,7 +5672,7 @@ async function openModalEditarProfesional(profId, targetId) {
     const agregar = seleccionados.filter(hid => !hospAsignados.includes(hid));
     const quitar  = hospAsignados.filter(hid => !seleccionados.includes(hid));
     await Promise.all([
-      ...agregar.map(hid => sbInsert('profesional_hospital', { profesional_id: profId, hospital_id: hid })),
+      ...agregar.map(hid => sbInsert('profesional_hospital', { profesional_id: profId, hospital_id: hid }, true)),
       ...quitar.map(hid  => sbDelete('profesional_hospital', 'profesional_id=eq.'+profId+'&hospital_id=eq.'+hid))
     ]);
     // Actualizar PROF_HOSPITAL_MAP local
@@ -5684,7 +5729,7 @@ function openModalProfesional(onSaved) {
     const _rMPR = await guardarNuevoProfesional_(nombreMPR, dni, rolMPR);
     // Guardar asignaciones de hospitales
     const seleccionadosMPR = [...document.querySelectorAll('.mpr-hosp-cb:checked')].map(cb => cb.value);
-    await Promise.all(seleccionadosMPR.map(hid => sbInsert('profesional_hospital', { profesional_id: _rMPR.id, hospital_id: hid })));
+    await Promise.all(seleccionadosMPR.map(hid => sbInsert('profesional_hospital', { profesional_id: _rMPR.id, hospital_id: hid }, true)));
     const nuevo = {id:_rMPR.id, nombre:nombreMPR, dni, rol:rolMPR};
     closeModal();
     if (onSaved) onSaved(nuevo);
